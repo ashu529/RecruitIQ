@@ -2,9 +2,9 @@
 
 RecruitIQ is an agentic, human-in-the-loop recruitment decision-support platform designed to help hiring teams structure job requirements, analyze candidate resumes, evaluate skill alignment transparently, and prepare tailored interviews.
 
-> **Project Status: Architectural & Scaffold Phase**
+> **Project Status: Phase 2 – Backend & Frontend Foundations Implemented**
 >
-> This repository currently contains the **implemented project foundation** (repository structure, frontend React/Vite starter scaffold, backend package layout, Python dependency manifest, and environment configuration template). The **backend FastAPI application, CrewAI six-agent orchestration, deterministic scoring engine, database models, automated test suite, and RecruitIQ frontend views are planned and not yet implemented**. Throughout this documentation, implemented foundation elements are explicitly distinguished from planned functionality.
+> This repository currently contains the **implemented project foundations**: the React + Vite + Tailwind CSS v4 frontend starter (`frontend/`), the **FastAPI backend application foundation** (`backend/app/main.py`, `core/config.py`, `api/router.py`, `api/routes/health.py`, verified with Uvicorn startup and Swagger UI at `/docs`), the backend package skeleton, dependency manifests, and environment template. **PostgreSQL models/migrations, CrewAI six-agent orchestration, LLM provider routing, PDF resume processing, the deterministic scoring engine, automated tests, and RecruitIQ frontend views are planned and not yet implemented.** Throughout this documentation, implemented components are explicitly distinguished from planned functionality.
 
 ---
 
@@ -49,12 +49,13 @@ RecruitIQ addresses this gap by combining **structured LLM-based extraction and 
 
 | Layer | Current Status | Details |
 | :--- | :--- | :--- |
-| **Repository & Docs** | Implemented Foundation | Root `.gitignore`, `.github/workflows/` placeholder, `README.md`, and `docs/architecture.md`. |
-| **Frontend (`frontend/`)** | Implemented Foundation | React + Vite starter project with `react-router-dom`, `axios`, `lucide-react`, and ESLint configured (`src/App.jsx` currently holds the Vite starter template). RecruitIQ UI pages and API integration are **planned**. |
-| **Backend (`backend/`)** | Implemented Foundation | Python package skeleton (`app/agents`, `app/api/routes`, `app/core`, `app/crews`, `app/llm`, `app/models`, `app/repositories`, `app/schemas`, `app/services`), `requirements.txt`, and `.env.example`. FastAPI endpoints, ORM models, and business logic are **planned**. |
-| **Agent Pipeline & Scoring** | Planned | Six-agent CrewAI workflow and deterministic Python scoring engine are specified in [docs/architecture.md](docs/architecture.md) and pending implementation. |
-| **Database & Migrations** | Planned | PostgreSQL persistence via SQLAlchemy, `psycopg`, and Alembic is specified in dependencies and configuration, pending schema/migration implementation. |
-| **Automated Tests & CI** | Planned | `backend/tests/` and `.github/workflows/` placeholders exist; test cases and CI workflows are pending implementation. |
+| **Repository & Docs** | Implemented | Root `.gitignore`, `.github/workflows/` placeholder, `README.md`, and `docs/architecture.md`. |
+| **Frontend (`frontend/`)** | Foundation Implemented | React + Vite starter project with `react-router-dom`, `axios`, `lucide-react`, ESLint, and **Tailwind CSS v4** (`@tailwindcss/vite` in `vite.config.js` and `@import "tailwindcss";` in `src/index.css`; `src/App.jsx` still holds the Vite starter template). RecruitIQ UI pages and API integration are **planned**. |
+| **Backend Foundation (`backend/`)** | Foundation Implemented | FastAPI application (`app/main.py`), `pydantic-settings` configuration (`app/core/config.py`), CORS middleware, logging, API router (`app/api/router.py`), `GET /`, and `GET /health` (`app/api/routes/health.py`), verified via Uvicorn startup and Swagger UI (`/docs`). Remaining packages (`agents`, `crews`, `llm`, `models`, `repositories`, `schemas`, `services`) are placeholder skeletons. |
+| **Resume Processing & Scoring** | Planned | PyMuPDF text extraction, recruitment business logic, and the deterministic Python scoring engine are **not yet implemented**. |
+| **Agent Pipeline & LLM Routing** | Planned | Six-agent CrewAI workflow and Groq/Gemini LLM integration are specified in [docs/architecture.md](docs/architecture.md) and **not yet implemented**. |
+| **Database & Migrations** | Planned | PostgreSQL persistence via SQLAlchemy, `psycopg`, and Alembic is specified in dependencies and configuration, **not yet implemented**. |
+| **Automated Tests & CI** | Planned | `backend/tests/` and `.github/workflows/` placeholders exist; test cases and CI workflows are **not yet implemented**. |
 
 ---
 
@@ -75,20 +76,22 @@ Once implemented, the RecruitIQ MVP is designed to deliver:
 ## Technology Stack
 
 ### Frontend
-- **Implemented in `frontend/package.json`:**
+- **Implemented in `frontend/`:**
   - React (`^19.3.1`) & React DOM (`^19.3.1`)
   - Vite (`^8.4.0`)
+  - Tailwind CSS v4 (`@tailwindcss/vite` plugin configured in `vite.config.js`, `@import "tailwindcss";` in `src/index.css`)
   - React Router (`^7.18.7`)
   - Axios (`^1.22.0`)
   - Lucide React (`^1.88.0`)
   - ESLint (`^10.15.0`)
 
 ### Backend & Data
-- **Implemented in `backend/requirements.txt`:**
+- **Implemented Foundation:**
   - Python 3.11+
-  - FastAPI & Uvicorn (`uvicorn[standard]`)
-  - Pydantic & Pydantic Settings (`pydantic`, `pydantic-settings`)
+  - FastAPI & Uvicorn (`uvicorn[standard]`) — active application entrypoint, routing, CORS middleware, and logging
+  - Pydantic & Pydantic Settings (`pydantic`, `pydantic-settings`) — typed config loader and response schemas
   - Python-dotenv (`python-dotenv`)
+- **Declared in `backend/requirements.txt` (Integration Not Yet Implemented):**
   - SQLAlchemy, `psycopg[binary]`, & Alembic (PostgreSQL ORM & migrations)
   - PyMuPDF (`pymupdf`) for PDF text extraction
   - `python-multipart`, `email-validator`, `httpx`
@@ -96,7 +99,7 @@ Once implemented, the RecruitIQ MVP is designed to deliver:
 - **Planned Additions:**
   - `crewai` (and supporting LLM provider SDKs/adapters) to be added to `backend/requirements.txt` when the multi-agent orchestration layer is implemented.
 
-### LLM Providers (Planned Integration, Configured in `.env.example`)
+### LLM Providers (Not Yet Implemented, Configured in `.env.example` / `Settings`)
 - **Primary LLM Provider:** Groq (`LLM_PRIMARY=groq`, `GROQ_API_KEY`)
 - **Fallback LLM Provider:** Google Gemini (`LLM_FALLBACK=gemini`, `GEMINI_API_KEY`)
 
@@ -125,17 +128,21 @@ ReqruitIQ/
 ├── .github/
 │   └── workflows/           # CI/CD workflows (placeholder, empty)
 ├── backend/
-│   ├── app/                 # Backend package skeleton (placeholder __init__.py files)
-│   │   ├── agents/          # Planned CrewAI agent definitions
+│   ├── app/
+│   │   ├── main.py          # Implemented: FastAPI app, lifespan logging, CORS, GET /
+│   │   ├── agents/          # Planned: CrewAI agent definitions (placeholder __init__.py)
 │   │   ├── api/
-│   │   │   └── routes/      # Planned FastAPI route handlers
-│   │   ├── core/            # Planned config, logging, security utilities
-│   │   ├── crews/           # Planned CrewAI crew orchestration
-│   │   ├── llm/             # Planned Groq/Gemini provider routing
-│   │   ├── models/          # Planned SQLAlchemy ORM models
-│   │   ├── repositories/    # Planned database access layer
-│   │   ├── schemas/         # Planned Pydantic request/response schemas
-│   │   └── services/        # Planned PDF parsing & deterministic scoring engine
+│   │   │   ├── router.py    # Implemented: Central API router registering health routes
+│   │   │   └── routes/
+│   │   │       └── health.py # Implemented: GET /health endpoint
+│   │   ├── core/
+│   │   │   └── config.py    # Implemented: pydantic-settings config & CORS parser
+│   │   ├── crews/           # Planned: CrewAI crew orchestration (placeholder __init__.py)
+│   │   ├── llm/             # Planned: Groq/Gemini provider routing (placeholder __init__.py)
+│   │   ├── models/          # Planned: SQLAlchemy ORM models (placeholder __init__.py)
+│   │   ├── repositories/    # Planned: Database access layer (placeholder __init__.py)
+│   │   ├── schemas/         # Planned: Pydantic domain/API schemas (placeholder __init__.py)
+│   │   └── services/        # Planned: PDF parsing & scoring engine (placeholder __init__.py)
 │   ├── tests/               # Planned pytest test suite (currently empty)
 │   ├── .env.example         # Environment variable template
 │   └── requirements.txt     # Python dependencies
@@ -143,10 +150,10 @@ ReqruitIQ/
 │   └── architecture.md      # System and agentic workflow architecture
 ├── frontend/
 │   ├── public/              # Static assets
-│   ├── src/                 # React + Vite starter source (App.jsx, main.jsx)
+│   ├── src/                 # React + Vite starter source (App.jsx, main.jsx, index.css w/ Tailwind v4)
 │   ├── eslint.config.js     # ESLint configuration
 │   ├── package.json         # Frontend dependencies and scripts
-│   └── vite.config.js       # Vite configuration
+│   └── vite.config.js       # Vite configuration with @tailwindcss/vite plugin
 ├── .gitignore
 └── README.md
 ```
@@ -226,25 +233,35 @@ cp backend/.env.example backend/.env
 | `LLM_FALLBACK` | `gemini` | Fallback LLM provider identifier. |
 | `CORS_ORIGINS` | `http://localhost:5173` | Allowed frontend origin(s) for CORS. |
 
+### Backend Configuration & CORS Setup (`app/core/config.py` & `app/main.py`)
+- Configuration is managed by the `Settings` class (`pydantic_settings.BaseSettings`) in [backend/app/core/config.py](backend/app/core/config.py), which loads `backend/.env` directly via a path anchored to `backend/` (independent of working directory) and exposes a cached `get_settings()` helper and `settings` singleton.
+- `CORS_ORIGINS` is annotated with `NoDecode` and parsed by `parse_cors_origins`, safely accepting comma-separated strings (such as `http://localhost:5173`), JSON arrays, lists, or empty values without exposing secrets.
+- `CORSMiddleware` is configured in [backend/app/main.py](backend/app/main.py) using `settings.CORS_ORIGINS`, with `allow_credentials` enabled when `"*"` is not present in `CORS_ORIGINS`, alongside `allow_methods=["*"]` and `allow_headers=["*"]`.
+
 ---
 
 ## Running the Application
 
-### Frontend (Available Now – Starter Scaffold)
+### Frontend (Available Now – Starter Scaffold with Tailwind CSS v4)
 ```bash
 cd frontend
 npm run dev
 ```
-This starts the Vite development server (typically at `http://localhost:5173`). At the current stage, it serves the React + Vite starter template until RecruitIQ pages and API integrations are implemented.
+This starts the Vite development server (typically at `http://localhost:5173`). At the current stage, it serves the React + Vite starter template with Tailwind CSS v4 configured until RecruitIQ pages and API integrations are implemented.
 
-### Backend *(Pending Implementation)*
-> **Status: Pending Implementation.** The FastAPI application entrypoint (`app/main.py`), API routes, database models, and CrewAI orchestration have not yet been implemented in `backend/app/`.
-
-Once the FastAPI application entrypoint is implemented, the backend will be started from `backend/` with the virtual environment activated:
+### Backend (Implemented Foundation – Verified via Uvicorn & Swagger UI)
+The FastAPI backend foundation (`app/main.py`, `app/core/config.py`, `app/api/router.py`, and `app/api/routes/health.py`) is implemented and verified with Uvicorn startup and Swagger UI (`/docs`). Start it from `backend/` with the virtual environment activated:
 ```bash
-# Pending implementation of backend/app/main.py
+cd backend
 uvicorn app.main:app --host 127.0.0.1 --port 8000 --reload
 ```
+
+#### Implemented Endpoints & Verified Surfaces
+- **`GET /`**: Returns application metadata (`name`, `version`, `status`, `docs_url`).
+- **`GET /health`**: Returns non-sensitive service health (`status`, `app_name`, `version`) without exposing environment variables or secrets.
+- **`GET /docs`**: Interactive Swagger UI OpenAPI documentation served by FastAPI.
+
+> **Note:** Database connections, CrewAI agents, LLM API calls, resume parsing, and recruitment endpoints are **not yet implemented**.
 
 ---
 
@@ -283,7 +300,7 @@ In the target production architecture:
 
 ## Project Limitations
 
-- **Pre-Implementation Stage:** The repository currently provides the project scaffold and architectural blueprint; application endpoints, database schemas, CrewAI agents, deterministic scoring logic, and RecruitIQ UI components are not yet implemented.
+- **Foundation Stage Only:** While the React + Vite + Tailwind CSS v4 frontend starter and the FastAPI backend foundation (`GET /`, `GET /health`, settings, logging, CORS, and Swagger UI) are implemented, core recruitment features—including PostgreSQL models/migrations, CrewAI agents, Groq/Gemini LLM integration, PyMuPDF resume processing, the deterministic scoring engine, and RecruitIQ UI views—are **not yet implemented**.
 - **PDF Extraction Constraints:** PyMuPDF relies on embedded text layers; scanned or image-only PDFs without OCR, or heavily stylized multi-column layouts, may degrade extraction quality.
 - **LLM Non-Determinism & Quotas:** Qualitative agent outputs can vary across runs and depend on external provider availability, latency, and rate limits (mitigated in design by Groq-to-Gemini fallback and deterministic Python scoring).
 - **No External ATS Integrations in MVP:** The MVP focuses on standalone job description and resume analysis rather than live synchronization with external ATS, HRIS, email, or calendar systems.

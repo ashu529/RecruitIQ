@@ -2,7 +2,9 @@
 
 > **Document Scope & Implementation Status**
 >
-> This document defines the target architecture for **RecruitIQ – AI-Powered Agentic Recruitment System** and maps components to the existing repository scaffold. Currently, the repository contains the directory layout, frontend React/Vite starter (`frontend/`), backend package placeholders (`backend/app/*`), `backend/requirements.txt`, and `backend/.env.example`. **Core application logic, database models, API endpoints, CrewAI agents, and the deterministic scoring engine are planned and not yet implemented.**
+> This document defines the architecture for **RecruitIQ – AI-Powered Agentic Recruitment System** and maps components to the current repository state.
+> - **Implemented:** Frontend React + Vite + Tailwind CSS v4 starter (`frontend/`), and the **FastAPI backend foundation** (`backend/app/main.py`, `app/core/config.py`, `app/api/router.py`, `app/api/routes/health.py`, providing `GET /`, `GET /health`, CORS middleware, lifespan logging, and Swagger UI at `/docs`, verified via Uvicorn startup), alongside `backend/requirements.txt` and `backend/.env.example`.
+> - **Not Yet Implemented (Planned):** PostgreSQL database models and Alembic migrations, PyMuPDF resume processing, CrewAI six-agent orchestration, Groq/Gemini LLM integration, the deterministic Python scoring engine, recruitment business endpoints, automated tests, and RecruitIQ frontend pages.
 
 ---
 
@@ -57,8 +59,8 @@ flowchart TB
 ## 2. Component Responsibilities
 
 ### 2.1 Frontend (`frontend/`)
-- **Technology:** React 19, Vite, React Router, Axios, Lucide React.
-- **Current State:** Initialized Vite + React starter template (`frontend/src/App.jsx`).
+- **Technology:** React 19, Vite, Tailwind CSS v4 (`@tailwindcss/vite`), React Router, Axios, Lucide React.
+- **Current State:** Initialized Vite + React starter template (`frontend/src/App.jsx`) with Tailwind CSS v4 configured in `frontend/vite.config.js` and `frontend/src/index.css` (`npm run build` verified). RecruitIQ UI pages and API client integration are **not yet implemented**.
 - **Planned Responsibilities:**
   - Provide recruiter workflows to create/manage job descriptions and upload candidate resumes (PDF/text).
   - Trigger evaluation runs and display progress/status from the FastAPI backend.
@@ -67,30 +69,35 @@ flowchart TB
   - Handle client-side routing and HTTP error states when communicating with the backend via Axios.
 
 ### 2.2 Backend (`backend/app/`)
-- **Technology:** FastAPI, Uvicorn, Pydantic / Pydantic Settings, PyMuPDF, SQLAlchemy, CrewAI *(planned)*.
-- **Current State:** Directory scaffold with empty `__init__.py` placeholders across modules.
-- **Planned Module Responsibilities:**
-  - `app/core/`: Application settings loaded via `pydantic-settings` from `.env`, logging configuration, and CORS middleware (`CORS_ORIGINS`).
-  - `app/api/routes/`: Versioned REST endpoints for job descriptions, resume uploads, evaluation runs, and health checks.
-  - `app/schemas/`: Pydantic models defining strict input validation and structured JSON contracts for both API responses and agent outputs.
+- **Technology:** FastAPI, Uvicorn, Pydantic / Pydantic Settings, PyMuPDF *(planned)*, SQLAlchemy *(planned)*, CrewAI *(planned)*.
+- **Current State:** **FastAPI foundation implemented and verified** (Uvicorn startup and Swagger UI at `/docs`). Placeholder `__init__.py` skeletons remain for unimplemented domain modules.
+- **Implemented Modules:**
+  - `app/core/config.py`: `Settings` (`pydantic_settings.BaseSettings`) loading environment variables from `backend/.env` via `ENV_FILE_PATH`, providing `get_settings()` (`@lru_cache`) and `settings`. Includes `parse_cors_origins` with `NoDecode` to safely parse comma-separated strings, JSON arrays, or lists into `CORS_ORIGINS`.
+  - `app/api/routes/health.py`: Defines `GET /health` returning a typed `HealthResponse` (`status`, `app_name`, `version`) using `Depends(get_settings)` without exposing secrets or environment variables.
+  - `app/api/router.py`: Central `api_router` registering the health router.
+  - `app/main.py`: `create_application()` and `app` initializing `FastAPI` with `APP_NAME`, `APP_VERSION`, and `DEBUG`, configuring standard Python logging (`configure_logging`), async `lifespan` startup/shutdown logs, `CORSMiddleware` (`allow_origins=settings.CORS_ORIGINS`, `allow_credentials="*" not in settings.CORS_ORIGINS`, `allow_methods=["*"]`, `allow_headers=["*"]`), `api_router`, and `GET /` returning `RootResponse` (`name`, `version`, `status`, `docs_url`).
+- **Planned / Not Yet Implemented Modules:**
+  - `app/api/routes/` (recruitment routes): Job description, resume upload, and evaluation endpoints.
+  - `app/schemas/`: Pydantic domain contracts for job profiles, candidate profiles, scoring, and evaluations.
   - `app/models/` & `app/repositories/`: SQLAlchemy ORM entities and repository classes encapsulating PostgreSQL queries.
-  - `app/services/`: Core deterministic services, including PyMuPDF PDF-to-text extraction and the **Deterministic Python Scoring Engine**.
+  - `app/services/`: PyMuPDF PDF-to-text extraction and the **Deterministic Python Scoring Engine**.
   - `app/llm/`: Provider abstraction handling primary (Groq) and fallback (Gemini) LLM calls, retries, and timeout management.
   - `app/agents/` & `app/crews/`: Definitions of the six CrewAI agents, their tasks, and crew execution pipelines.
 
-### 2.3 Database (PostgreSQL)
+### 2.3 Database (PostgreSQL) — *Not Yet Implemented*
 - **Technology:** PostgreSQL accessed via SQLAlchemy ORM, `psycopg[binary]`, and Alembic migrations.
-- **Current State:** Dependencies declared in `backend/requirements.txt`; `DATABASE_URL` defined in `backend/.env.example`; schemas and migrations are planned.
+- **Current State:** Dependencies declared in `backend/requirements.txt` and `DATABASE_URL` supported in `Settings` (`backend/app/core/config.py`); database connections, ORM models, and Alembic migrations are **not yet implemented**.
 - **Planned Responsibilities:**
   - Persist raw and structured job descriptions (reusable across many candidates).
   - Persist candidate metadata, extracted resume text, and structured resume profiles.
   - Store evaluation runs, skill-matching results, deterministic score breakdowns (including scoring rule/weight versions), qualitative evaluations, and generated interview guides.
   - Maintain auditability so recruiters can trace how a score and summary were derived for a specific job-candidate pair.
 
-### 2.4 LLM Provider Layer (`backend/app/llm/`)
-- **Configured Providers (from `backend/.env.example`):**
+### 2.4 LLM Provider Layer (`backend/app/llm/`) — *Not Yet Implemented*
+- **Configured Providers (from `backend/.env.example` / `Settings`):**
   - **Primary:** Groq (`LLM_PRIMARY=groq`, `GROQ_API_KEY`)
   - **Fallback:** Google Gemini (`LLM_FALLBACK=gemini`, `GEMINI_API_KEY`)
+- **Current State:** Configuration fields are loaded in `app/core/config.py`; LLM client wrappers and provider calls are **not yet implemented**.
 - **Planned Responsibilities:**
   - Centralize model selection, temperature settings, and structured output formatting across all six CrewAI agents.
   - Route inference requests to Groq by default for low-latency processing, falling back to Gemini if Groq encounters rate limits, timeouts, or transient service errors.
@@ -201,12 +208,17 @@ sequenceDiagram
 
 ## 5. Technology and Deployment Architecture
 
-### Runtime Configuration
-Configuration is centralized via environment variables (`backend/.env.example`) and designed to be loaded through `pydantic-settings`:
+### Runtime Configuration *(Implemented)*
+Configuration is centralized via environment variables (`backend/.env` / `backend/.env.example`) and loaded through `Settings` (`pydantic-settings`) in [backend/app/core/config.py](../backend/app/core/config.py):
 - **Application & Server:** `APP_NAME`, `APP_VERSION`, `APP_ENV`, `DEBUG`, `HOST`, `PORT`
-- **Database:** `DATABASE_URL`
-- **LLM Routing:** `LLM_PRIMARY` (`groq`), `LLM_FALLBACK` (`gemini`), `GROQ_API_KEY`, `GEMINI_API_KEY`
-- **Web Security:** `CORS_ORIGINS` (default `http://localhost:5173` for local Vite development)
+- **Database *(connection not yet implemented)*:** `DATABASE_URL`
+- **LLM Routing *(integration not yet implemented)*:** `LLM_PRIMARY` (`groq`), `LLM_FALLBACK` (`gemini`), `GROQ_API_KEY`, `GEMINI_API_KEY`
+- **Web Security / CORS *(implemented in `app/main.py`)*:** `CORS_ORIGINS` (default `http://localhost:5173`, parsed into a list of allowed origins by `parse_cors_origins` and applied via FastAPI `CORSMiddleware`)
+
+### Current Verified API Surface
+- `GET /`: Basic application metadata (`name`, `version`, `status`, `docs_url`).
+- `GET /health`: Non-sensitive health check (`status`, `app_name`, `version`).
+- `GET /docs`: FastAPI Swagger UI (verified with Uvicorn startup).
 
 ### Target Deployment Topology *(Planned)*
 1. **Frontend Tier:** Vite builds the React application into static HTML/CSS/JS bundles (`frontend/dist/`), suitable for static hosting or CDN distribution.
