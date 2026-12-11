@@ -34,6 +34,7 @@ class Settings(BaseSettings):
 
     LLM_PRIMARY: str = "groq"
     LLM_FALLBACK: str = "gemini"
+    GROQ_MODEL: str = "openai/gpt-oss-120b"
 
     CORS_ORIGINS: Annotated[list[str], NoDecode] = Field(
         default_factory=lambda: ["http://localhost:5173"]

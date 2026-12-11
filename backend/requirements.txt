@@ -12,3 +12,4 @@ email-validator
 httpx
 pytest
 pytest-asyncio
+litellm==1.113.2
