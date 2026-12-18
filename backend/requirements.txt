@@ -13,3 +13,4 @@ httpx
 pytest
 pytest-asyncio
 litellm==1.113.2
+crewai==1.15.52
