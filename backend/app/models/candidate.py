@@ -43,6 +43,14 @@ class Candidate(Base):
         default=list,
     )
     experience_years: Mapped[float | None] = mapped_column(Float, nullable=True)
+    parsed_resume: Mapped[dict[str, Any] | None] = mapped_column(
+        JSON,
+        nullable=True,
+    )
+    candidate_match: Mapped[dict[str, Any] | None] = mapped_column(
+        JSON,
+        nullable=True,
+    )
     score: Mapped[float | None] = mapped_column(Float, nullable=True)
     score_breakdown: Mapped[dict[str, Any] | None] = mapped_column(
         JSON,
@@ -53,6 +61,10 @@ class Candidate(Base):
         nullable=True,
     )
     interview_questions: Mapped[list[Any] | dict[str, Any] | None] = mapped_column(
+        JSON,
+        nullable=True,
+    )
+    recruitment_report: Mapped[dict[str, Any] | None] = mapped_column(
         JSON,
         nullable=True,
     )
