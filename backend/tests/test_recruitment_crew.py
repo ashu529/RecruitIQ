@@ -10,6 +10,7 @@ from app.crews.recruitment_crew import (
     RecruitmentPipelineError,
     analyze_job,
     parse_resume,
+    run_candidate_evaluation_pipeline,
     run_recruitment_pipeline,
 )
 from app.llm import crew_llm
@@ -323,3 +324,219 @@ def test_run_recruitment_pipeline_rejects_blank_inputs(
 ) -> None:
     with pytest.raises(ValueError):
         run_recruitment_pipeline(**bad_kwargs, app_settings=_make_settings())
+
+
+def test_run_candidate_evaluation_pipeline_skips_job_analysis_and_reuses_llm(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    raw_resume_text = "Jane Doe\nPython, FastAPI, PostgreSQL"
+    outputs_by_schema = _sample_outputs(raw_resume_text)
+    existing_job_analysis = JobAnalysisResult(**outputs_by_schema[JobAnalysisResult])
+    execution_trace: list[str] = []
+    seen_llms: list[Any] = []
+
+    original_execute_sync = Task.execute_sync
+
+    def spy_execute_sync(
+        self: Task,
+        agent: Any = None,
+        context: str | None = None,
+        tools: list[Any] | None = None,
+    ) -> Any:
+        schema = self.output_pydantic
+        assert schema is not None
+        assert schema is not JobAnalysisResult, "Job Analyzer must not run for pre-analyzed job"
+        execution_trace.append(schema.__name__)
+        seen_llms.append(agent.llm)
+
+        def _fake_call(**kwargs: Any) -> str:
+            return json.dumps(outputs_by_schema[schema])
+
+        monkeypatch.setattr(crew_llm, "generate_groq_completion", _fake_call)
+        return original_execute_sync(self, agent=agent, context=context, tools=tools)
+
+    monkeypatch.setattr(Task, "execute_sync", spy_execute_sync)
+
+    real_scorer = recruitment_crew.calculate_candidate_score
+
+    def spy_scorer(
+        job_analysis: JobAnalysisResult,
+        resume_data: ResumeData,
+        candidate_match: CandidateMatchResult | None = None,
+    ) -> ScoreBreakdown:
+        execution_trace.append("DeterministicScoringEngine")
+        return real_scorer(
+            job_analysis=job_analysis,
+            resume_data=resume_data,
+            candidate_match=candidate_match,
+        )
+
+    monkeypatch.setattr(recruitment_crew, "calculate_candidate_score", spy_scorer)
+
+    def forbid_analyze_job(*args: Any, **kwargs: Any) -> JobAnalysisResult:
+        raise AssertionError("analyze_job should not be called by run_candidate_evaluation_pipeline")
+
+    monkeypatch.setattr(recruitment_crew, "analyze_job", forbid_analyze_job)
+
+    test_settings = _make_settings()
+    shared_llm = GroqCrewLLM(app_settings=test_settings)
+
+    # Evaluate two candidates against the same existing JobAnalysisResult.
+    first_result = run_candidate_evaluation_pipeline(
+        job_analysis=existing_job_analysis,
+        resume_filename="jane_doe.pdf",
+        resume_text=raw_resume_text,
+        llm=shared_llm,
+        app_settings=test_settings,
+    )
+    second_result = run_candidate_evaluation_pipeline(
+        job_analysis=existing_job_analysis,
+        resume_filename="jane_doe_2.pdf",
+        resume_text=raw_resume_text,
+        llm=shared_llm,
+        app_settings=test_settings,
+    )
+
+    expected_single_trace = [
+        "ResumeData",
+        "CandidateMatchResult",
+        "DeterministicScoringEngine",
+        "CandidateEvaluation",
+        "InterviewQuestionsResult",
+        "RecruitmentReport",
+    ]
+    assert execution_trace == expected_single_trace * 2
+    assert all(instance is shared_llm for instance in seen_llms)
+    assert isinstance(first_result, RecruitmentPipelineResult)
+    assert isinstance(second_result, RecruitmentPipelineResult)
+    assert first_result.job_analysis == existing_job_analysis
+    assert second_result.job_analysis == existing_job_analysis
+    assert first_result.score_breakdown.overall_score == 100.0
+
+
+def test_run_candidate_evaluation_pipeline_validates_inputs_and_errors(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    test_settings = _make_settings()
+    valid_job = JobAnalysisResult(
+        job_title="Backend Engineer",
+        job_summary="Build APIs.",
+    )
+
+    with pytest.raises(TypeError, match="JobAnalysisResult"):
+        run_candidate_evaluation_pipeline(
+            job_analysis="not a job analysis",  # type: ignore[arg-type]
+            resume_filename="cv.pdf",
+            resume_text="Jane Doe",
+            app_settings=test_settings,
+        )
+
+    with pytest.raises(ValueError, match="resume_filename"):
+        run_candidate_evaluation_pipeline(
+            job_analysis=valid_job,
+            resume_filename="   ",
+            resume_text="Jane Doe",
+            app_settings=test_settings,
+        )
+
+    with pytest.raises(ValueError, match="resume_text"):
+        run_candidate_evaluation_pipeline(
+            job_analysis=valid_job,
+            resume_filename="cv.pdf",
+            resume_text="  \n ",
+            app_settings=test_settings,
+        )
+
+    class FakeMissingOutput:
+        pydantic = None
+
+    monkeypatch.setattr(
+        Task,
+        "execute_sync",
+        lambda self, agent=None, context=None, tools=None: FakeMissingOutput(),
+    )
+
+    with pytest.raises(
+        RecruitmentPipelineError,
+        match="Resume Parser did not produce a structured ResumeData output",
+    ):
+        run_candidate_evaluation_pipeline(
+            job_analysis=valid_job,
+            resume_filename="cv.pdf",
+            resume_text="Jane Doe",
+            app_settings=test_settings,
+        )
+
+
+def test_run_recruitment_pipeline_delegates_to_candidate_pipeline_and_reuses_llm(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    raw_resume_text = "Jane Doe\nPython"
+    outputs = _sample_outputs(raw_resume_text)
+    expected_job = JobAnalysisResult(**outputs[JobAnalysisResult])
+    expected_result = RecruitmentPipelineResult(
+        job_analysis=expected_job,
+        resume_data=ResumeData(**outputs[ResumeData]),
+        candidate_match=CandidateMatchResult(**outputs[CandidateMatchResult]),
+        score_breakdown=recruitment_crew.calculate_candidate_score(
+            expected_job, ResumeData(**outputs[ResumeData])
+        ),
+        candidate_evaluation=CandidateEvaluation(**outputs[CandidateEvaluation]),
+        interview_questions=InterviewQuestionsResult(**outputs[InterviewQuestionsResult]),
+        recruitment_report=RecruitmentReport(**outputs[RecruitmentReport]),
+    )
+    analyze_calls: list[Any] = []
+    delegate_calls: list[dict[str, Any]] = []
+
+    def fake_analyze_job(
+        job_title: str,
+        job_description: str,
+        llm: Any = None,
+        app_settings: Any = None,
+    ) -> JobAnalysisResult:
+        analyze_calls.append(llm)
+        return expected_job
+
+    def fake_candidate_pipeline(
+        job_analysis: JobAnalysisResult,
+        resume_filename: str,
+        resume_text: str,
+        llm: Any = None,
+        app_settings: Any = None,
+    ) -> RecruitmentPipelineResult:
+        delegate_calls.append(
+            {
+                "job_analysis": job_analysis,
+                "resume_filename": resume_filename,
+                "resume_text": resume_text,
+                "llm": llm,
+                "app_settings": app_settings,
+            }
+        )
+        return expected_result
+
+    monkeypatch.setattr(recruitment_crew, "analyze_job", fake_analyze_job)
+    monkeypatch.setattr(
+        recruitment_crew,
+        "run_candidate_evaluation_pipeline",
+        fake_candidate_pipeline,
+    )
+
+    test_settings = _make_settings()
+    shared_llm = GroqCrewLLM(app_settings=test_settings)
+    result = run_recruitment_pipeline(
+        job_title="Backend Engineer",
+        job_description="Build FastAPI APIs",
+        resume_filename="jane_doe.pdf",
+        resume_text=raw_resume_text,
+        llm=shared_llm,
+        app_settings=test_settings,
+    )
+
+    assert result is expected_result
+    assert analyze_calls == [shared_llm]
+    assert len(delegate_calls) == 1
+    assert delegate_calls[0]["job_analysis"] is expected_job
+    assert delegate_calls[0]["llm"] is shared_llm
+    assert delegate_calls[0]["resume_filename"] == "jane_doe.pdf"
+    assert delegate_calls[0]["resume_text"] == raw_resume_text

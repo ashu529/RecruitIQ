@@ -149,31 +149,24 @@ def parse_resume(
     )
 
 
-def run_recruitment_pipeline(
-    job_title: str,
-    job_description: str,
+def run_candidate_evaluation_pipeline(
+    job_analysis: JobAnalysisResult,
     resume_filename: str,
     resume_text: str,
     llm: BaseLLM | None = None,
     app_settings: Settings | None = None,
 ) -> RecruitmentPipelineResult:
-    """Execute the staged recruitment workflow and return a validated pipeline result."""
-    cleaned_title = _validate_non_blank(job_title, "job_title")
-    cleaned_description = _validate_non_blank(job_description, "job_description")
+    """Evaluate one resume against an existing JobAnalysisResult without re-running Job Analyzer."""
+    if not isinstance(job_analysis, JobAnalysisResult):
+        raise TypeError("job_analysis must be a JobAnalysisResult instance.")
     cleaned_filename = _validate_non_blank(resume_filename, "resume_filename")
     if not isinstance(resume_text, str) or not resume_text.strip():
         raise ValueError("resume_text must be a non-empty string.")
 
     resolved_llm = llm if llm is not None else GroqCrewLLM(app_settings=app_settings)
 
-    # Stage 1: Independent extraction of job requirements and candidate resume data.
-    logger.info("Pipeline Stage 1 started: Job Analyzer and Resume Parser.")
-    job_analysis = analyze_job(
-        job_title=cleaned_title,
-        job_description=cleaned_description,
-        llm=resolved_llm,
-        app_settings=app_settings,
-    )
+    # 1. Resume Parser
+    logger.info("Candidate pipeline started: Resume Parser.")
     resume_data = parse_resume(
         resume_filename=cleaned_filename,
         resume_text=resume_text,
@@ -184,8 +177,8 @@ def run_recruitment_pipeline(
     job_analysis_json = job_analysis.model_dump_json(indent=2)
     compact_resume_json = _compact_resume_json(resume_data)
 
-    # Stage 2: Evidence-based candidate matching.
-    logger.info("Pipeline Stage 2 started: Candidate Matcher.")
+    # 2. Candidate Matcher
+    logger.info("Candidate pipeline Stage 2 started: Candidate Matcher.")
     matcher_agent = create_candidate_matcher(llm=resolved_llm, app_settings=app_settings)
     matcher_task = create_candidate_matching_task(agent=matcher_agent)
     candidate_match = _execute_structured_task(
@@ -199,8 +192,8 @@ def run_recruitment_pipeline(
         stage_name="Candidate Matcher",
     )
 
-    # Stage 3: Pure-Python deterministic scoring (strictly separate from LLM agents).
-    logger.info("Pipeline Stage 3 started: Deterministic Python Scoring Engine.")
+    # 3. Deterministic Scoring (strictly separate from LLM agents)
+    logger.info("Candidate pipeline Stage 3 started: Deterministic Python Scoring Engine.")
     score_breakdown = calculate_candidate_score(
         job_analysis=job_analysis,
         resume_data=resume_data,
@@ -209,10 +202,10 @@ def run_recruitment_pipeline(
 
     candidate_match_json = candidate_match.model_dump_json(indent=2)
 
-    # Stage 4: Qualitative evaluation, tailored interview questions, and final report.
+    # 4. Candidate Evaluator
     logger.info(
-        "Pipeline Stage 4 started: Candidate Evaluator, Interview Question Generator, "
-        "and Recruitment Report Generator."
+        "Candidate pipeline Stage 4 started: Candidate Evaluator, "
+        "Interview Question Generator, and Recruitment Report Generator."
     )
     evaluator_agent = create_candidate_evaluator(
         llm=resolved_llm, app_settings=app_settings
@@ -232,6 +225,7 @@ def run_recruitment_pipeline(
 
     candidate_evaluation_json = candidate_evaluation.model_dump_json(indent=2)
 
+    # 5. Interview Question Generator
     question_agent = create_interview_question_generator(
         llm=resolved_llm, app_settings=app_settings
     )
@@ -251,6 +245,7 @@ def run_recruitment_pipeline(
 
     interview_questions_json = interview_questions.model_dump_json(indent=2)
 
+    # 6. Recruitment Report Generator
     report_agent = create_recruitment_report_generator(
         llm=resolved_llm, app_settings=app_settings
     )
@@ -277,4 +272,39 @@ def run_recruitment_pipeline(
         candidate_evaluation=candidate_evaluation,
         interview_questions=interview_questions,
         recruitment_report=recruitment_report,
+    )
+
+
+def run_recruitment_pipeline(
+    job_title: str,
+    job_description: str,
+    resume_filename: str,
+    resume_text: str,
+    llm: BaseLLM | None = None,
+    app_settings: Settings | None = None,
+) -> RecruitmentPipelineResult:
+    """Execute the staged recruitment workflow and return a validated pipeline result."""
+    cleaned_title = _validate_non_blank(job_title, "job_title")
+    cleaned_description = _validate_non_blank(job_description, "job_description")
+    cleaned_filename = _validate_non_blank(resume_filename, "resume_filename")
+    if not isinstance(resume_text, str) or not resume_text.strip():
+        raise ValueError("resume_text must be a non-empty string.")
+
+    resolved_llm = llm if llm is not None else GroqCrewLLM(app_settings=app_settings)
+
+    # Stage 1a: Analyze job once and reuse the structured result for candidate evaluation.
+    logger.info("Pipeline Stage 1a started: Job Analyzer.")
+    job_analysis = analyze_job(
+        job_title=cleaned_title,
+        job_description=cleaned_description,
+        llm=resolved_llm,
+        app_settings=app_settings,
+    )
+
+    return run_candidate_evaluation_pipeline(
+        job_analysis=job_analysis,
+        resume_filename=cleaned_filename,
+        resume_text=resume_text,
+        llm=resolved_llm,
+        app_settings=app_settings,
     )
