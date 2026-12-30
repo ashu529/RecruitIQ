@@ -29,6 +29,7 @@ def create_job_analyzer(
         verbose=False,
         allow_delegation=False,
         memory=False,
+        max_retry_limit=0,
     )
 
 

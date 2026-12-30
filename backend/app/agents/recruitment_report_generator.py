@@ -30,6 +30,7 @@ def create_recruitment_report_generator(
         verbose=False,
         allow_delegation=False,
         memory=False,
+        max_retry_limit=0,
     )
 
 

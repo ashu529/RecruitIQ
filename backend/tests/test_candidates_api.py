@@ -1,3 +1,4 @@
+from contextlib import contextmanager
 from io import BytesIO
 from typing import Any
 from uuid import uuid4
@@ -5,11 +6,13 @@ from uuid import uuid4
 import pymupdf
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy.exc import OperationalError
+from sqlalchemy.orm import sessionmaker
 
 from app.api.routes import candidates as candidates_route
-from app.core.database import get_db
+from app.core.database import get_db, get_session_factory
 from app.crews.recruitment_crew import RecruitmentPipelineError
-from app.llm.groq_service import GroqAPIError, GroqConfigurationError
+from app.llm.groq_service import GroqAPIError, GroqConfigurationError, GroqRateLimitError
 from app.main import app
 from app.repositories.job_repository import create_job
 from app.schemas.candidate_evaluation import CandidateEvaluation
@@ -102,10 +105,26 @@ def _sample_pipeline_result(
 
 @pytest.fixture
 def client(db_session):
+    TestingSessionLocal = sessionmaker(
+        bind=db_session.get_bind(),
+        autocommit=False,
+        autoflush=False,
+        expire_on_commit=False,
+    )
+
     def _override_get_db():
         yield db_session
 
+    @contextmanager
+    def _test_session_scope():
+        session = TestingSessionLocal()
+        try:
+            yield session
+        finally:
+            session.close()
+
     app.dependency_overrides[get_db] = _override_get_db
+    app.dependency_overrides[get_session_factory] = lambda: _test_session_scope
     try:
         with TestClient(app) as test_client:
             yield test_client
@@ -280,3 +299,215 @@ def test_candidate_endpoints_return_404_for_missing_job_or_candidate(
     )
     assert client.get(f"/jobs/{missing_id}/candidates").status_code == 404
     assert client.get(f"/candidates/{missing_id}").status_code == 404
+
+
+def test_upload_candidates_closes_db_session_before_crewai_and_uses_fresh_sessions(
+    client: TestClient,
+    db_session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    job = _create_persisted_job(db_session)
+    TestingSessionLocal = sessionmaker(
+        bind=db_session.get_bind(),
+        autocommit=False,
+        autoflush=False,
+        expire_on_commit=False,
+    )
+
+    session_events: list[tuple[str, int]] = []
+    active_sessions: set[int] = set()
+    active_counts_during_pipeline: list[int] = []
+
+    @contextmanager
+    def _spy_session_scope():
+        session = TestingSessionLocal()
+        sid = id(session)
+        active_sessions.add(sid)
+        session_events.append(("open", sid))
+        try:
+            yield session
+        finally:
+            session.close()
+            active_sessions.discard(sid)
+            session_events.append(("close", sid))
+
+    app.dependency_overrides[get_session_factory] = lambda: _spy_session_scope
+
+    def fake_pipeline(
+        *,
+        job_analysis: JobAnalysisResult,
+        resume_filename: str,
+        resume_text: str,
+        **kwargs: Any,
+    ) -> RecruitmentPipelineResult:
+        active_counts_during_pipeline.append(len(active_sessions))
+        return _sample_pipeline_result(job_analysis, resume_filename, resume_text)
+
+    monkeypatch.setattr(candidates_route, "run_candidate_evaluation_pipeline", fake_pipeline)
+
+    files = [
+        ("files", ("first.pdf", BytesIO(_build_pdf_bytes("First Candidate")), "application/pdf")),
+        ("files", ("second.pdf", BytesIO(_build_pdf_bytes("Second Candidate")), "application/pdf")),
+    ]
+    res = client.post(f"/jobs/{job.id}/candidates", files=files)
+
+    assert res.status_code == 200
+    assert res.json()["successful_count"] == 2
+    assert active_counts_during_pipeline == [0, 0]
+    assert len(active_sessions) == 0
+
+    opened_ids = [sid for event, sid in session_events if event == "open"]
+    closed_ids = [sid for event, sid in session_events if event == "close"]
+    assert len(opened_ids) == 3  # 1 job read + 2 candidate writes
+    assert len(set(opened_ids)) == 3
+    assert opened_ids == closed_ids
+
+
+def test_upload_candidates_handles_db_failure_per_file_without_leaking_secrets_or_pii(
+    client: TestClient,
+    db_session,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    job = _create_persisted_job(db_session)
+
+    def fake_pipeline(
+        *,
+        job_analysis: JobAnalysisResult,
+        resume_filename: str,
+        resume_text: str,
+        **kwargs: Any,
+    ) -> RecruitmentPipelineResult:
+        return _sample_pipeline_result(
+            job_analysis,
+            resume_filename,
+            resume_text,
+            full_name=f"Person {resume_filename}",
+        )
+
+    monkeypatch.setattr(candidates_route, "run_candidate_evaluation_pipeline", fake_pipeline)
+
+    real_create_candidate = candidates_route.create_candidate
+    secret_dsn = "postgresql+psycopg://neondb_owner:super_secret_pw@ep-host/neondb"
+    pii_marker = "sensitive.candidate@private-domain.com"
+
+    def flaky_create_candidate(db, **kwargs: Any):
+        if kwargs.get("resume_filename") == "fail_db.pdf":
+            raise OperationalError(
+                "INSERT INTO candidates ...",
+                {"email": pii_marker},
+                RuntimeError(f"Connection lost to {secret_dsn}"),
+            )
+        return real_create_candidate(db, **kwargs)
+
+    monkeypatch.setattr(candidates_route, "create_candidate", flaky_create_candidate)
+
+    files = [
+        ("files", ("fail_db.pdf", BytesIO(_build_pdf_bytes("Fail Candidate")), "application/pdf")),
+        ("files", ("succeed_db.pdf", BytesIO(_build_pdf_bytes("Good Candidate")), "application/pdf")),
+    ]
+
+    with caplog.at_level("ERROR"):
+        res = client.post(f"/jobs/{job.id}/candidates", files=files)
+
+    assert res.status_code == 200
+    body = res.json()
+    assert body["total_resumes"] == 2
+    assert body["successful_count"] == 1
+    assert body["failed_count"] == 1
+    assert body["candidates"][0]["resume_filename"] == "succeed_db.pdf"
+    assert body["failures"] == [
+        {
+            "filename": "fail_db.pdf",
+            "error": "Failed to save evaluated candidate.",
+        }
+    ]
+    assert secret_dsn not in res.text
+    assert pii_marker not in res.text
+    assert secret_dsn not in caplog.text
+    assert pii_marker not in caplog.text
+
+
+def test_upload_candidates_stops_batch_on_rate_limit_and_preserves_partial_success(
+    client: TestClient,
+    db_session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    job = _create_persisted_job(db_session)
+    evaluated_filenames: list[str] = []
+
+    def fake_pipeline(
+        *,
+        job_analysis: JobAnalysisResult,
+        resume_filename: str,
+        resume_text: str,
+        **kwargs: Any,
+    ) -> RecruitmentPipelineResult:
+        evaluated_filenames.append(resume_filename)
+        if resume_filename == "second_rate_limited.pdf":
+            raise GroqRateLimitError(retry_after_seconds=654)
+        return _sample_pipeline_result(job_analysis, resume_filename, resume_text)
+
+    monkeypatch.setattr(candidates_route, "run_candidate_evaluation_pipeline", fake_pipeline)
+
+    files = [
+        ("files", ("first_ok.pdf", BytesIO(_build_pdf_bytes("First Candidate")), "application/pdf")),
+        ("files", ("second_rate_limited.pdf", BytesIO(_build_pdf_bytes("Second Candidate")), "application/pdf")),
+        ("files", ("third_skipped.pdf", BytesIO(_build_pdf_bytes("Third Candidate")), "application/pdf")),
+    ]
+    res = client.post(f"/jobs/{job.id}/candidates", files=files)
+
+    assert res.status_code == 200
+    assert res.headers.get("retry-after") == "654"
+    body = res.json()
+    assert body["total_resumes"] == 3
+    assert body["successful_count"] == 1
+    assert body["failed_count"] == 2
+    assert evaluated_filenames == ["first_ok.pdf", "second_rate_limited.pdf"]
+    assert [c["resume_filename"] for c in body["candidates"]] == ["first_ok.pdf"]
+    assert body["failures"][0]["filename"] == "second_rate_limited.pdf"
+    assert body["failures"][1]["filename"] == "third_skipped.pdf"
+    assert "rate limit" in body["failures"][0]["error"].lower()
+    assert "rate limit" in body["failures"][1]["error"].lower()
+
+
+def test_upload_candidates_returns_429_when_rate_limited_with_zero_successes(
+    client: TestClient,
+    db_session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    job = _create_persisted_job(db_session)
+    evaluated_filenames: list[str] = []
+
+    def fake_pipeline(
+        *,
+        job_analysis: JobAnalysisResult,
+        resume_filename: str,
+        resume_text: str,
+        **kwargs: Any,
+    ) -> RecruitmentPipelineResult:
+        evaluated_filenames.append(resume_filename)
+        raise GroqRateLimitError(retry_after_seconds=120)
+
+    monkeypatch.setattr(candidates_route, "run_candidate_evaluation_pipeline", fake_pipeline)
+
+    files = [
+        ("files", ("first.pdf", BytesIO(_build_pdf_bytes("First Candidate")), "application/pdf")),
+        ("files", ("second.pdf", BytesIO(_build_pdf_bytes("Second Candidate")), "application/pdf")),
+    ]
+    res = client.post(f"/jobs/{job.id}/candidates", files=files)
+
+    assert res.status_code == 429
+    assert res.headers.get("retry-after") == "120"
+    assert evaluated_filenames == ["first.pdf"]
+    assert "rate limit" in res.json()["detail"].lower()
+
+
+def test_configure_logging_clamps_third_party_loggers_in_debug_mode() -> None:
+    import logging
+
+    from app.main import configure_logging
+
+    configure_logging(True)
+    for name in ("LiteLLM", "LiteLLM Router", "LiteLLM Proxy", "litellm", "httpx", "httpcore"):
+        assert logging.getLogger(name).level == logging.WARNING

@@ -1,5 +1,6 @@
 import logging
-from collections.abc import Generator
+from collections.abc import Callable, Generator
+from contextlib import AbstractContextManager, contextmanager
 
 from sqlalchemy import Engine, create_engine
 from sqlalchemy.exc import ArgumentError, NoSuchModuleError
@@ -50,8 +51,9 @@ SessionLocal: sessionmaker[Session] = sessionmaker(
 )
 
 
-def get_db() -> Generator[Session, None, None]:
-    """Yield a synchronous database session and ensure it is closed after use."""
+@contextmanager
+def db_session_scope() -> Generator[Session, None, None]:
+    """Yield a short-lived synchronous database session and always close it."""
     if engine is None and SessionLocal.kw.get("bind") is None:
         logger.error("Database access attempted while DATABASE_URL is not configured.")
         raise RuntimeError(
@@ -63,3 +65,14 @@ def get_db() -> Generator[Session, None, None]:
         yield db
     finally:
         db.close()
+
+
+def get_session_factory() -> Callable[[], AbstractContextManager[Session]]:
+    """FastAPI dependency returning a short-lived session context-manager factory."""
+    return db_session_scope
+
+
+def get_db() -> Generator[Session, None, None]:
+    """Yield a synchronous database session and ensure it is closed after use."""
+    with db_session_scope() as db:
+        yield db

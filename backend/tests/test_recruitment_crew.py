@@ -540,3 +540,35 @@ def test_run_recruitment_pipeline_delegates_to_candidate_pipeline_and_reuses_llm
     assert delegate_calls[0]["llm"] is shared_llm
     assert delegate_calls[0]["resume_filename"] == "jane_doe.pdf"
     assert delegate_calls[0]["resume_text"] == raw_resume_text
+
+
+def test_pipeline_stops_immediately_on_rate_limit_without_retries_or_downstream_calls(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.llm.groq_service import GroqRateLimitError
+
+    raw_resume_text = "Jane Doe\nPython, FastAPI"
+    outputs_by_schema = _sample_outputs(raw_resume_text)
+    existing_job_analysis = JobAnalysisResult(**outputs_by_schema[JobAnalysisResult])
+    llm_call_count = 0
+
+    def fake_completion(**kwargs: Any) -> str:
+        nonlocal llm_call_count
+        llm_call_count += 1
+        if llm_call_count == 1:
+            return json.dumps(outputs_by_schema[ResumeData])
+        raise GroqRateLimitError(retry_after_seconds=654)
+
+    monkeypatch.setattr(crew_llm, "generate_groq_completion", fake_completion)
+
+    with pytest.raises(GroqRateLimitError) as exc_info:
+        run_candidate_evaluation_pipeline(
+            job_analysis=existing_job_analysis,
+            resume_filename="jane_doe.pdf",
+            resume_text=raw_resume_text,
+            app_settings=_make_settings(),
+        )
+
+    assert exc_info.value.retry_after_seconds == 654
+    # 1 call for Resume Parser + 1 call for Candidate Matcher (no retries, no Stage 4 calls).
+    assert llm_call_count == 2

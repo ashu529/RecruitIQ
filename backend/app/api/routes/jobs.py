@@ -6,7 +6,11 @@ from sqlalchemy.orm import Session
 
 from app.core.database import get_db
 from app.crews.recruitment_crew import RecruitmentPipelineError, analyze_job
-from app.llm.groq_service import GroqConfigurationError, GroqServiceError
+from app.llm.groq_service import (
+    GroqConfigurationError,
+    GroqRateLimitError,
+    GroqServiceError,
+)
 from app.repositories.job_repository import create_job, get_job_by_id, list_jobs
 from app.schemas.job_api import JobCreateRequest, JobResponse
 
@@ -36,6 +40,22 @@ def create_and_analyze_job(
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Job analysis service is not properly configured.",
+        ) from None
+    except GroqRateLimitError as exc:
+        logger.warning(
+            "Job analysis rate-limited (%s, retry_after=%s).",
+            type(exc).__name__,
+            exc.retry_after_seconds,
+        )
+        headers = (
+            {"Retry-After": str(exc.retry_after_seconds)}
+            if exc.retry_after_seconds is not None
+            else None
+        )
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Job analysis rate limit reached. Please retry later.",
+            headers=headers,
         ) from None
     except GroqServiceError as exc:
         logger.error("Job analysis provider error (%s).", type(exc).__name__)

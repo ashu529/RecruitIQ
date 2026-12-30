@@ -1,16 +1,23 @@
 import logging
+from collections.abc import Callable
+from contextlib import AbstractContextManager
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, status
+from fastapi import APIRouter, Depends, File, HTTPException, Query, Response, UploadFile, status
 from fastapi.concurrency import run_in_threadpool
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
-from app.core.database import get_db
+from app.core.database import get_db, get_session_factory
 from app.crews.recruitment_crew import (
     RecruitmentPipelineError,
     run_candidate_evaluation_pipeline,
 )
-from app.llm.groq_service import GroqConfigurationError, GroqServiceError
+from app.llm.groq_service import (
+    GroqConfigurationError,
+    GroqRateLimitError,
+    GroqServiceError,
+)
 from app.repositories.candidate_repository import (
     create_candidate,
     get_candidate_by_id,
@@ -35,31 +42,56 @@ logger = logging.getLogger(__name__)
 router = APIRouter()
 
 
+SessionFactory = Callable[[], AbstractContextManager[Session]]
+
+
+def _load_job_analysis(
+    session_factory: SessionFactory,
+    job_id: UUID,
+) -> tuple[UUID, JobAnalysisResult]:
+    """Load and validate a job's stored analysis inside a short-lived session."""
+    with session_factory() as db:
+        job = get_job_by_id(db, job_id)
+        if job is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Job not found.",
+            )
+        if job.analysis is None:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail="Stored job analysis is not available for this job.",
+            )
+        return job.id, JobAnalysisResult.model_validate(job.analysis)
+
+
 def _persist_evaluated_candidate(
-    db: Session,
+    session_factory: SessionFactory,
     job_id: UUID,
     result: RecruitmentPipelineResult,
-):
-    """Persist all structured outputs from RecruitmentPipelineResult into Candidate."""
+) -> CandidateSummaryResponse:
+    """Persist all structured outputs from RecruitmentPipelineResult in a fresh session."""
     parsed = result.resume_data
-    return create_candidate(
-        db,
-        job_id=job_id,
-        resume_filename=parsed.filename,
-        full_name=parsed.full_name,
-        email=str(parsed.email) if parsed.email is not None else None,
-        phone=parsed.phone,
-        resume_text=parsed.raw_text,
-        skills=list(parsed.skills),
-        experience_years=parsed.total_experience_years,
-        parsed_resume=parsed.model_dump(mode="json"),
-        candidate_match=result.candidate_match.model_dump(mode="json"),
-        score=result.score_breakdown.overall_score,
-        score_breakdown=result.score_breakdown.model_dump(mode="json"),
-        evaluation=result.candidate_evaluation.model_dump(mode="json"),
-        interview_questions=result.interview_questions.model_dump(mode="json"),
-        recruitment_report=result.recruitment_report.model_dump(mode="json"),
-    )
+    with session_factory() as db:
+        candidate = create_candidate(
+            db,
+            job_id=job_id,
+            resume_filename=parsed.filename,
+            full_name=parsed.full_name,
+            email=str(parsed.email) if parsed.email is not None else None,
+            phone=parsed.phone,
+            resume_text=parsed.raw_text,
+            skills=list(parsed.skills),
+            experience_years=parsed.total_experience_years,
+            parsed_resume=parsed.model_dump(mode="json"),
+            candidate_match=result.candidate_match.model_dump(mode="json"),
+            score=result.score_breakdown.overall_score,
+            score_breakdown=result.score_breakdown.model_dump(mode="json"),
+            evaluation=result.candidate_evaluation.model_dump(mode="json"),
+            interview_questions=result.interview_questions.model_dump(mode="json"),
+            recruitment_report=result.recruitment_report.model_dump(mode="json"),
+        )
+        return CandidateSummaryResponse.model_validate(candidate)
 
 
 @router.post(
@@ -70,8 +102,9 @@ def _persist_evaluated_candidate(
 )
 async def evaluate_job_candidates(
     job_id: UUID,
+    response: Response,
     files: list[UploadFile] = File(..., description="1 to 5 PDF resume files."),
-    db: Session = Depends(get_db),
+    session_factory: SessionFactory = Depends(get_session_factory),
 ) -> BatchEvaluationResponse:
     """Validate, extract, and evaluate up to 5 PDF resumes against a stored job analysis."""
     if not files:
@@ -85,23 +118,18 @@ async def evaluate_job_candidates(
             detail=f"A maximum of {MAX_RESUME_BATCH_SIZE} resumes can be processed per request.",
         )
 
-    job = await run_in_threadpool(get_job_by_id, db, job_id)
-    if job is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Job not found.",
-        )
-    if job.analysis is None:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail="Stored job analysis is not available for this job.",
-        )
+    resolved_job_id, job_analysis = await run_in_threadpool(
+        _load_job_analysis,
+        session_factory,
+        job_id,
+    )
 
-    job_analysis = JobAnalysisResult.model_validate(job.analysis)
     candidates: list[CandidateSummaryResponse] = []
     failures: list[BatchEvaluationFailure] = []
+    rate_limit_hit = False
+    rate_limit_retry_after: int | None = None
 
-    for upload in files:
+    for index, upload in enumerate(files):
         filename = (upload.filename or "").strip() or "unknown.pdf"
 
         try:
@@ -126,6 +154,29 @@ async def evaluate_job_candidates(
                 )
             )
             continue
+        except GroqRateLimitError as exc:
+            logger.warning(
+                "Candidate evaluation rate-limited (%s, retry_after=%s).",
+                type(exc).__name__,
+                exc.retry_after_seconds,
+            )
+            rate_limit_hit = True
+            rate_limit_retry_after = exc.retry_after_seconds
+            failures.append(
+                BatchEvaluationFailure(
+                    filename=filename,
+                    error="Rate limit reached; evaluation stopped. Please retry later.",
+                )
+            )
+            for remaining in files[index + 1 :]:
+                remaining_name = (remaining.filename or "").strip() or "unknown.pdf"
+                failures.append(
+                    BatchEvaluationFailure(
+                        filename=remaining_name,
+                        error="Skipped due to upstream rate limit. Please retry later.",
+                    )
+                )
+            break
         except (GroqServiceError, RecruitmentPipelineError) as exc:
             logger.error("Candidate evaluation pipeline error (%s).", type(exc).__name__)
             failures.append(
@@ -145,16 +196,51 @@ async def evaluate_job_candidates(
             )
             continue
 
-        candidate = await run_in_threadpool(
-            _persist_evaluated_candidate,
-            db,
-            job.id,
-            pipeline_result,
+        try:
+            candidate_summary = await run_in_threadpool(
+                _persist_evaluated_candidate,
+                session_factory,
+                resolved_job_id,
+                pipeline_result,
+            )
+        except SQLAlchemyError as exc:
+            logger.error("Candidate persistence database error (%s).", type(exc).__name__)
+            failures.append(
+                BatchEvaluationFailure(
+                    filename=filename,
+                    error="Failed to save evaluated candidate.",
+                )
+            )
+            continue
+        except Exception as exc:
+            logger.error("Unexpected candidate persistence error (%s).", type(exc).__name__)
+            failures.append(
+                BatchEvaluationFailure(
+                    filename=filename,
+                    error="Failed to save evaluated candidate.",
+                )
+            )
+            continue
+
+        candidates.append(candidate_summary)
+
+    if rate_limit_hit and not candidates:
+        headers = (
+            {"Retry-After": str(rate_limit_retry_after)}
+            if rate_limit_retry_after is not None
+            else None
         )
-        candidates.append(CandidateSummaryResponse.model_validate(candidate))
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Candidate evaluation rate limit reached. Please retry later.",
+            headers=headers,
+        )
+
+    if rate_limit_hit and rate_limit_retry_after is not None:
+        response.headers["Retry-After"] = str(rate_limit_retry_after)
 
     return BatchEvaluationResponse(
-        job_id=job.id,
+        job_id=resolved_job_id,
         total_resumes=len(files),
         successful_count=len(candidates),
         failed_count=len(failures),

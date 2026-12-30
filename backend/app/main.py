@@ -11,12 +11,23 @@ from app.core.config import settings
 
 
 def configure_logging(debug: bool) -> None:
-    """Configure standard application logging format and level."""
+    """Configure standard application logging while clamping verbose third-party loggers."""
     log_level = logging.DEBUG if debug else logging.INFO
     logging.basicConfig(
         level=log_level,
         format="%(asctime)s | %(levelname)s | %(name)s | %(message)s",
     )
+    for third_party_logger in (
+        "LiteLLM",
+        "LiteLLM Router",
+        "LiteLLM Proxy",
+        "litellm",
+        "httpx",
+        "httpcore",
+        "groq",
+        "openai",
+    ):
+        logging.getLogger(third_party_logger).setLevel(logging.WARNING)
 
 
 configure_logging(settings.DEBUG)

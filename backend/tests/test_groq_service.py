@@ -9,6 +9,7 @@ from app.llm import groq_service
 from app.llm.groq_service import (
     GroqAPIError,
     GroqConfigurationError,
+    GroqRateLimitError,
     generate_groq_completion,
 )
 
@@ -182,3 +183,50 @@ def test_generate_groq_completion_empty_response_raises_api_error(
             [{"role": "user", "content": "Hello"}],
             app_settings=test_settings,
         )
+
+
+def test_generate_groq_completion_rate_limit_extracts_retry_after_without_leaking_secrets(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    import litellm
+
+    secret_key = "gsk_rate_limit_secret_key"
+    pii_prompt = "Candidate John Doe john.doe@secret.example +1-555-9999"
+
+    class FakeRateLimitError(litellm.RateLimitError):
+        def __init__(self) -> None:
+            Exception.__init__(self, f"429 for {secret_key} prompt={pii_prompt}")
+            self.status_code = 429
+            self.response = SimpleNamespace(
+                status_code=429,
+                headers={"Retry-After": "654"},
+            )
+
+    monkeypatch.setattr(
+        groq_service,
+        "completion",
+        lambda **kwargs: (_ for _ in ()).throw(FakeRateLimitError()),
+    )
+
+    with caplog.at_level(logging.WARNING):
+        with pytest.raises(GroqRateLimitError) as exc_info:
+            generate_groq_completion(
+                [{"role": "user", "content": pii_prompt}],
+                app_settings=_make_settings(api_key=secret_key),
+            )
+
+    assert isinstance(exc_info.value, GroqAPIError)
+    assert exc_info.value.retry_after_seconds == 654
+    assert exc_info.value.__cause__ is None
+    assert secret_key not in str(exc_info.value)
+    assert pii_prompt not in str(exc_info.value)
+    assert secret_key not in caplog.text
+    assert pii_prompt not in caplog.text
+
+
+def test_litellm_verbose_debug_is_disabled() -> None:
+    import litellm
+
+    assert litellm.suppress_debug_info is True
+    assert litellm.set_verbose is False

@@ -1,11 +1,16 @@
 import logging
+import math
 from collections.abc import Mapping, Sequence
 from typing import Any
 
+import litellm
 from litellm import completion
 from pydantic import BaseModel
 
 from app.core.config import Settings, settings
+
+litellm.suppress_debug_info = True
+litellm.set_verbose = False
 
 logger = logging.getLogger(__name__)
 
@@ -20,6 +25,62 @@ class GroqConfigurationError(GroqServiceError):
 
 class GroqAPIError(GroqServiceError):
     """Raised when a Groq API call fails or returns an unusable response."""
+
+
+class GroqRateLimitError(GroqAPIError):
+    """Raised when Groq rejects a request due to rate limiting (HTTP 429)."""
+
+    def __init__(
+        self,
+        message: str = "Groq LLM rate limit reached. Please retry later.",
+        *,
+        retry_after_seconds: int | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.retry_after_seconds = retry_after_seconds
+        # Prevent CrewAI's BaseLLM rate-limit wrapper from sleeping/retrying on 429.
+        self.code = "ServiceQuotaExceededException"
+
+
+def _is_rate_limit_error(exc: Exception) -> bool:
+    """Detect rate-limit errors across LiteLLM and provider exception shapes."""
+    if isinstance(exc, litellm.RateLimitError):
+        return True
+    status_code = getattr(exc, "status_code", None)
+    if status_code == 429:
+        return True
+    response = getattr(exc, "response", None)
+    if getattr(response, "status_code", None) == 429:
+        return True
+    return type(exc).__name__ == "RateLimitError"
+
+
+def _extract_retry_after_seconds(exc: Exception) -> int | None:
+    """Safely parse a Retry-After header in seconds from an exception, if present."""
+    headers = getattr(exc, "headers", None)
+    if headers is None:
+        response = getattr(exc, "response", None)
+        headers = getattr(response, "headers", None)
+    if not isinstance(headers, Mapping):
+        return None
+
+    raw_value: Any = None
+    for key, val in headers.items():
+        if str(key).lower() == "retry-after":
+            raw_value = val
+            break
+
+    if raw_value is None:
+        return None
+
+    try:
+        parsed = float(str(raw_value).strip())
+    except (TypeError, ValueError):
+        return None
+
+    if not math.isfinite(parsed) or parsed < 0:
+        return None
+    return math.ceil(parsed)
 
 
 def _format_groq_model(model: str) -> str:
@@ -115,6 +176,15 @@ def generate_groq_completion(
     try:
         response = completion(**request_kwargs)
     except Exception as exc:
+        if _is_rate_limit_error(exc):
+            retry_after = _extract_retry_after_seconds(exc)
+            logger.warning(
+                "Groq completion rate-limited for model %s (retry_after=%s).",
+                litellm_model,
+                retry_after,
+            )
+            raise GroqRateLimitError(retry_after_seconds=retry_after) from None
+
         logger.error(
             "Groq completion failed for model %s (%s).",
             litellm_model,

@@ -1,13 +1,15 @@
 import json
+from contextlib import contextmanager
 from io import BytesIO
 from typing import Any
 
 import pymupdf
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy.orm import sessionmaker
 
 from app.core.config import settings
-from app.core.database import get_db
+from app.core.database import get_db, get_session_factory
 from app.llm import crew_llm
 from app.main import app
 from app.repositories.job_repository import create_job
@@ -27,11 +29,26 @@ def _build_pdf_bytes(text: str) -> bytes:
 @pytest.fixture
 def client(db_session):
     """Provide a FastAPI TestClient wired to the isolated in-memory SQLite session."""
+    TestingSessionLocal = sessionmaker(
+        bind=db_session.get_bind(),
+        autocommit=False,
+        autoflush=False,
+        expire_on_commit=False,
+    )
 
     def _override_get_db():
         yield db_session
 
+    @contextmanager
+    def _test_session_scope():
+        session = TestingSessionLocal()
+        try:
+            yield session
+        finally:
+            session.close()
+
     app.dependency_overrides[get_db] = _override_get_db
+    app.dependency_overrides[get_session_factory] = lambda: _test_session_scope
     try:
         with TestClient(app) as test_client:
             yield test_client

@@ -7,7 +7,7 @@ from fastapi.testclient import TestClient
 from app.api.routes import jobs as jobs_route
 from app.core.database import get_db
 from app.crews.recruitment_crew import RecruitmentPipelineError
-from app.llm.groq_service import GroqAPIError, GroqConfigurationError
+from app.llm.groq_service import GroqAPIError, GroqConfigurationError, GroqRateLimitError
 from app.main import app
 from app.schemas.job_analysis import JobAnalysisResult
 
@@ -167,3 +167,23 @@ def test_create_job_rejects_invalid_payload(client: TestClient) -> None:
         ).status_code
         == 422
     )
+
+
+def test_create_job_returns_429_with_retry_after_and_does_not_persist(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def rate_limited_analyze_job(**kwargs: Any) -> JobAnalysisResult:
+        raise GroqRateLimitError(retry_after_seconds=654)
+
+    monkeypatch.setattr(jobs_route, "analyze_job", rate_limited_analyze_job)
+
+    response = client.post(
+        "/jobs",
+        json={"title": "Backend Engineer", "description": "Python FastAPI role"},
+    )
+
+    assert response.status_code == 429
+    assert response.headers.get("retry-after") == "654"
+    assert "rate limit" in response.json()["detail"].lower()
+    assert client.get("/jobs").json() == []
