@@ -35,3 +35,11 @@ export async function getCandidateDetail(candidateId) {
     throw normalizeApiError(error)
   }
 }
+
+export async function deleteCandidate(candidateId) {
+  try {
+    await apiClient.delete(`/candidates/${candidateId}`)
+  } catch (error) {
+    throw normalizeApiError(error)
+  }
+}

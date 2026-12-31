@@ -14,6 +14,7 @@ from app.core.database import get_db, get_session_factory
 from app.crews.recruitment_crew import RecruitmentPipelineError
 from app.llm.groq_service import GroqAPIError, GroqConfigurationError, GroqRateLimitError
 from app.main import app
+from app.repositories.candidate_repository import create_candidate
 from app.repositories.job_repository import create_job
 from app.schemas.candidate_evaluation import CandidateEvaluation
 from app.schemas.candidate_match import CandidateMatchResult
@@ -141,6 +142,38 @@ def _create_persisted_job(db_session):
         required_skills=analysis.required_skills,
         analysis=analysis.model_dump(mode="json"),
     )
+
+
+def test_delete_candidate_preserves_job_and_sibling(client: TestClient, db_session) -> None:
+    job = _create_persisted_job(db_session)
+    candidate = create_candidate(
+        db_session,
+        job_id=job.id,
+        resume_filename="candidate.pdf",
+        full_name="Candidate to Delete",
+    )
+    sibling = create_candidate(
+        db_session,
+        job_id=job.id,
+        resume_filename="sibling.pdf",
+        full_name="Sibling Candidate",
+    )
+
+    response = client.delete(f"/candidates/{candidate.id}")
+
+    assert response.status_code == 204
+    assert response.content == b""
+    assert client.get(f"/jobs/{job.id}").status_code == 200
+    assert client.get(f"/candidates/{candidate.id}").status_code == 404
+    remaining_candidates = client.get(f"/jobs/{job.id}/candidates").json()
+    assert [item["id"] for item in remaining_candidates] == [str(sibling.id)]
+
+
+def test_delete_nonexistent_candidate_returns_404(client: TestClient) -> None:
+    response = client.delete(f"/candidates/{uuid4()}")
+
+    assert response.status_code == 404
+    assert response.json()["detail"] == "Candidate not found."
 
 
 def test_upload_candidates_evaluates_using_stored_job_analysis_and_ranks(

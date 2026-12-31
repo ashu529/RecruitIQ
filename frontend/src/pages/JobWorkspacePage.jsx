@@ -1,8 +1,12 @@
 import { useCallback, useEffect, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
-import { ArrowLeft, Calendar, RefreshCw } from 'lucide-react'
+import { ArrowLeft, Calendar, CheckCircle2, RefreshCw, X } from 'lucide-react'
 
-import { listJobCandidates, uploadCandidates } from '../api/candidatesApi'
+import {
+  deleteCandidate,
+  listJobCandidates,
+  uploadCandidates,
+} from '../api/candidatesApi'
 import { getJob } from '../api/jobsApi'
 import BatchResultBanner from '../components/candidates/BatchResultBanner'
 import CandidateRankingTable from '../components/candidates/CandidateRankingTable'
@@ -32,6 +36,10 @@ export default function JobWorkspacePage() {
   const [isUploading, setIsUploading] = useState(false)
   const [uploadError, setUploadError] = useState('')
   const [batchResult, setBatchResult] = useState(null)
+
+  const [deletingCandidateId, setDeletingCandidateId] = useState(null)
+  const [deleteError, setDeleteError] = useState('')
+  const [deleteSuccess, setDeleteSuccess] = useState('')
 
   const refreshWorkspace = useCallback(async () => {
     setIsLoading(true)
@@ -80,6 +88,8 @@ export default function JobWorkspacePage() {
     setIsUploading(true)
     setUploadError('')
     setBatchResult(null)
+    setDeleteError('')
+    setDeleteSuccess('')
     try {
       const result = await uploadCandidates(jobId, files)
       setBatchResult(result)
@@ -93,6 +103,23 @@ export default function JobWorkspacePage() {
       return false
     } finally {
       setIsUploading(false)
+    }
+  }
+
+  async function handleDeleteCandidate(candidate) {
+    setDeletingCandidateId(candidate.id)
+    setDeleteError('')
+    setDeleteSuccess('')
+    try {
+      await deleteCandidate(candidate.id)
+      const refreshed = await listJobCandidates(jobId, { skip: 0, limit: 100 })
+      setCandidates(Array.isArray(refreshed) ? refreshed : [])
+      const displayName = candidate.full_name || candidate.resume_filename || 'Candidate'
+      setDeleteSuccess(`Deleted ${displayName}.`)
+    } catch (error) {
+      setDeleteError(error?.message || 'Failed to delete candidate.')
+    } finally {
+      setDeletingCandidateId(null)
     }
   }
 
@@ -190,7 +217,43 @@ export default function JobWorkspacePage() {
                 onDismiss={() => setBatchResult(null)}
               />
 
-              <CandidateRankingTable candidates={candidates} />
+              {deleteError && (
+                <ErrorBanner
+                  title="Could not delete candidate"
+                  message={deleteError}
+                  onDismiss={() => setDeleteError('')}
+                />
+              )}
+
+              {deleteSuccess && (
+                <div
+                  role="status"
+                  aria-live="polite"
+                  className="flex items-center justify-between gap-3 rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-900"
+                >
+                  <div className="flex items-center gap-2.5">
+                    <CheckCircle2
+                      className="h-4 w-4 shrink-0 text-emerald-600"
+                      aria-hidden="true"
+                    />
+                    <p className="font-medium">{deleteSuccess}</p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setDeleteSuccess('')}
+                    aria-label="Dismiss notification"
+                    className="rounded-md p-1 text-emerald-700 transition hover:bg-emerald-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600"
+                  >
+                    <X className="h-4 w-4" aria-hidden="true" />
+                  </button>
+                </div>
+              )}
+
+              <CandidateRankingTable
+                candidates={candidates}
+                onDeleteCandidate={handleDeleteCandidate}
+                deletingCandidateId={deletingCandidateId}
+              />
             </div>
           </div>
         )

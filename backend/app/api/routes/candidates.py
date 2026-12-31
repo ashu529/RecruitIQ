@@ -20,6 +20,7 @@ from app.llm.groq_service import (
 )
 from app.repositories.candidate_repository import (
     create_candidate,
+    delete_candidate as delete_candidate_record,
     get_candidate_by_id,
     list_candidates_by_job,
 )
@@ -294,3 +295,22 @@ def get_candidate(
             detail="Candidate not found.",
         )
     return CandidateDetailResponse.model_validate(candidate)
+
+
+@router.delete(
+    "/candidates/{candidate_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    summary="Delete a candidate by ID",
+)
+def remove_candidate(
+    candidate_id: UUID,
+    db: Session = Depends(get_db),
+) -> None:
+    """Delete one candidate or return 404 if the candidate does not exist."""
+    candidate = get_candidate_by_id(db, candidate_id)
+    if candidate is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Candidate not found.",
+        )
+    delete_candidate_record(db, candidate)

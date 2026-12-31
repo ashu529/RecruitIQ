@@ -66,6 +66,17 @@ def get_candidate_by_id(
     return db.scalar(statement)
 
 
+def delete_candidate(db: Session, candidate: Candidate) -> None:
+    """Delete and persist removal of a single candidate."""
+
+    try:
+        db.delete(candidate)
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
+
+
 def list_candidates_by_job(
     db: Session,
     job_id: UUID,

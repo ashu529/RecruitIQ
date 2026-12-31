@@ -58,6 +58,7 @@ def test_delete_job(db_session):
 
 from app.repositories.candidate_repository import (
     create_candidate,
+    delete_candidate,
     get_candidate_by_id,
     list_candidates_by_job,
 )
@@ -186,6 +187,37 @@ def test_candidates_with_missing_scores_appear_last(db_session):
 
     assert candidates[0].full_name == "Scored Candidate"
     assert candidates[1].full_name == "Missing Score"
+
+
+def test_delete_candidate_preserves_job_and_sibling_candidates(db_session):
+    job = create_job(
+        db_session,
+        title="Backend Developer",
+        description="Backend role",
+    )
+    candidate = create_candidate(
+        db_session,
+        job_id=job.id,
+        resume_filename="candidate.pdf",
+        full_name="Candidate to Delete",
+    )
+    sibling = create_candidate(
+        db_session,
+        job_id=job.id,
+        resume_filename="sibling.pdf",
+        full_name="Sibling Candidate",
+    )
+
+    candidate_id = candidate.id
+    job_id = job.id
+
+    delete_candidate(db_session, candidate)
+
+    assert get_candidate_by_id(db_session, candidate_id) is None
+    assert get_job_by_id(db_session, job_id) is not None
+    remaining_candidates = list_candidates_by_job(db_session, job_id)
+    assert len(remaining_candidates) == 1
+    assert remaining_candidates[0].id == sibling.id
 
 
 def test_deleting_job_cascades_to_candidates(db_session):
