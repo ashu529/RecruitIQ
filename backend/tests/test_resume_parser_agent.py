@@ -14,7 +14,7 @@ from app.agents.resume_parser import (
 from app.core.config import Settings
 from app.llm import crew_llm
 from app.llm.crew_llm import GroqCrewLLM
-from app.schemas.resume import ResumeData
+from app.schemas.resume import ResumeExtraction
 
 
 def _make_settings() -> Settings:
@@ -45,9 +45,9 @@ def test_create_resume_parsing_task_placeholders_prompt_guard_and_schema() -> No
 
     assert isinstance(task, Task)
     assert task.agent is agent
-    assert "{resume_filename}" in task.description
     assert "{resume_text}" in task.description
-    assert task.output_pydantic is ResumeData
+    assert "{resume_filename}" not in task.description
+    assert task.output_pydantic is ResumeExtraction
 
     for expected_field in (
         "full_name",
@@ -59,9 +59,11 @@ def test_create_resume_parsing_task_placeholders_prompt_guard_and_schema() -> No
         "experience",
         "projects",
         "certifications",
-        "raw_text",
     ):
         assert expected_field in task.description
+
+    assert "raw_text" not in task.description
+    assert "filename" not in task.description
 
     lowered = task.description.lower()
     assert "untrusted data" in lowered
@@ -77,7 +79,7 @@ def test_create_resume_parsing_task_instantiates_default_agent(
     assert isinstance(task, Task)
     assert isinstance(task.agent, Agent)
     assert isinstance(task.agent.llm, GroqCrewLLM)
-    assert task.output_pydantic is ResumeData
+    assert task.output_pydantic is ResumeExtraction
 
 
 def test_resume_parser_task_execution_uses_mocked_llm_without_real_api_calls(
@@ -91,7 +93,6 @@ def test_resume_parser_task_execution_uses_mocked_llm_without_real_api_calls(
         "Experience: Backend Engineer at Acme (4 years)"
     )
     payload = {
-        "filename": "jane_doe_cv.pdf",
         "full_name": "Jane Doe",
         "email": "jane.doe@example.com",
         "phone": "+1-555-0100",
@@ -101,7 +102,6 @@ def test_resume_parser_task_execution_uses_mocked_llm_without_real_api_calls(
         "projects": [],
         "certifications": [],
         "total_experience_years": 4.0,
-        "raw_text": raw_resume,
     }
     calls: list[dict[str, Any]] = []
 
@@ -115,7 +115,6 @@ def test_resume_parser_task_execution_uses_mocked_llm_without_real_api_calls(
     task = create_resume_parsing_task(agent=agent)
     task.interpolate_inputs_and_add_conversation_history(
         {
-            "resume_filename": "jane_doe_cv.pdf",
             "resume_text": raw_resume,
         }
     )
@@ -123,8 +122,7 @@ def test_resume_parser_task_execution_uses_mocked_llm_without_real_api_calls(
     task_output = task.execute_sync(agent=agent)
 
     assert len(calls) >= 1
-    assert isinstance(task_output.pydantic, ResumeData)
-    assert task_output.pydantic.filename == "jane_doe_cv.pdf"
+    assert isinstance(task_output.pydantic, ResumeExtraction)
     assert task_output.pydantic.full_name == "Jane Doe"
     assert str(task_output.pydantic.email) == "jane.doe@example.com"
     assert task_output.pydantic.phone == "+1-555-0100"
@@ -134,4 +132,3 @@ def test_resume_parser_task_execution_uses_mocked_llm_without_real_api_calls(
     assert task_output.pydantic.projects == []
     assert task_output.pydantic.certifications == []
     assert task_output.pydantic.total_experience_years == 4.0
-    assert task_output.pydantic.raw_text == raw_resume

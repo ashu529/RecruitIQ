@@ -132,7 +132,6 @@ def test_complete_http_recruitment_flow_end_to_end(
             if is_alice:
                 return json.dumps(
                     {
-                        "filename": "alice_strong.pdf",
                         "full_name": "Alice Strong",
                         "email": "alice@example.com",
                         "phone": "+1-555-0101",
@@ -142,17 +141,10 @@ def test_complete_http_recruitment_flow_end_to_end(
                         "projects": ["Order Sync API"],
                         "certifications": [],
                         "total_experience_years": 4.0,
-                        "raw_text": (
-                            f"{alice_raw_marker}\n"
-                            "Alice Strong\n"
-                            "Python, FastAPI, PostgreSQL, Docker\n"
-                            "4 years backend experience"
-                        ),
                     }
                 )
             return json.dumps(
                 {
-                    "filename": "bob_partial.pdf",
                     "full_name": "Bob Partial",
                     "email": "bob@example.com",
                     "phone": "+1-555-0102",
@@ -162,12 +154,6 @@ def test_complete_http_recruitment_flow_end_to_end(
                     "projects": [],
                     "certifications": [],
                     "total_experience_years": 1.0,
-                    "raw_text": (
-                        f"{bob_raw_marker}\n"
-                        "Bob Partial\n"
-                        "Python\n"
-                        "1 year experience"
-                    ),
                 }
             )
 

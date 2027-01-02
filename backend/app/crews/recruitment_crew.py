@@ -38,7 +38,7 @@ from app.schemas.interview_questions import InterviewQuestionsResult
 from app.schemas.job_analysis import JobAnalysisResult
 from app.schemas.pipeline import RecruitmentPipelineResult
 from app.schemas.recruitment_report import RecruitmentReport
-from app.schemas.resume import ResumeData
+from app.schemas.resume import ResumeData, ResumeExtraction
 from app.services.scoring_engine import calculate_candidate_score
 
 logger = logging.getLogger(__name__)
@@ -137,15 +137,27 @@ def parse_resume(
 
     agent = create_resume_parser(llm=llm, app_settings=app_settings)
     task = create_resume_parsing_task(agent=agent)
-    return _execute_structured_task(
+    extraction = _execute_structured_task(
         task=task,
         agent=agent,
         inputs={
-            "resume_filename": cleaned_filename,
             "resume_text": resume_text,
         },
-        expected_model=ResumeData,
+        expected_model=ResumeExtraction,
         stage_name="Resume Parser",
+    )
+    return ResumeData(
+        filename=cleaned_filename,
+        full_name=extraction.full_name,
+        email=extraction.email,
+        phone=extraction.phone,
+        skills=list(extraction.skills),
+        education=list(extraction.education),
+        experience=list(extraction.experience),
+        projects=list(extraction.projects),
+        certifications=list(extraction.certifications),
+        total_experience_years=extraction.total_experience_years,
+        raw_text=resume_text,
     )
 
 

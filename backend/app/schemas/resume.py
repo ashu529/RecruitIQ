@@ -11,14 +11,13 @@ def _normalize_optional_text(value: object) -> object:
     return value
 
 
-class ResumeData(BaseModel):
-    """Structured representation of parsed resume content and original raw text."""
+class ResumeExtraction(BaseModel):
+    """Structured candidate fields extracted by the Resume Parser LLM agent."""
 
     model_config = ConfigDict(
         extra="forbid",
     )
 
-    filename: str = Field(..., min_length=1, max_length=255)
     full_name: str | None = Field(default=None, max_length=255)
     email: EmailStr | None = None
     phone: str | None = Field(default=None, max_length=50)
@@ -33,16 +32,6 @@ class ResumeData(BaseModel):
         le=80.0,
         allow_inf_nan=False,
     )
-    raw_text: str = Field(..., min_length=1)
-
-    @field_validator("filename")
-    @classmethod
-    def validate_filename(cls, value: str) -> str:
-        """Ensure filename is non-blank after stripping surrounding whitespace."""
-        cleaned = value.strip()
-        if not cleaned:
-            raise ValueError("filename must not be blank.")
-        return cleaned
 
     @field_validator("full_name", "email", "phone", mode="before")
     @classmethod
@@ -82,6 +71,22 @@ class ResumeData(BaseModel):
         if isinstance(value, bool):
             raise ValueError("total_experience_years must be a number, not a boolean.")
         return value
+
+
+class ResumeData(ResumeExtraction):
+    """Structured representation of parsed resume content and original raw text."""
+
+    filename: str = Field(..., min_length=1, max_length=255)
+    raw_text: str = Field(..., min_length=1)
+
+    @field_validator("filename")
+    @classmethod
+    def validate_filename(cls, value: str) -> str:
+        """Ensure filename is non-blank after stripping surrounding whitespace."""
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("filename must not be blank.")
+        return cleaned
 
     @field_validator("raw_text")
     @classmethod

@@ -1,7 +1,7 @@
 import pytest
 from pydantic import ValidationError
 
-from app.schemas.resume import ResumeData
+from app.schemas.resume import ResumeData, ResumeExtraction
 
 
 def test_resume_data_valid_full_payload() -> None:
@@ -90,3 +90,31 @@ def test_resume_data_preserves_raw_text_intact() -> None:
 def test_resume_data_rejects_invalid_values_and_types(invalid_kwargs: dict) -> None:
     with pytest.raises(ValidationError):
         ResumeData(**invalid_kwargs)
+
+
+def test_resume_extraction_valid_defaults_and_forbids_extra_fields() -> None:
+    extracted = ResumeExtraction(
+        full_name="  Jane Doe  ",
+        email="jane.doe@example.com",
+        phone=" +1-555-0100 ",
+        skills=[" Python ", "FastAPI", " "],
+        total_experience_years=4.5,
+    )
+
+    assert extracted.full_name == "Jane Doe"
+    assert str(extracted.email) == "jane.doe@example.com"
+    assert extracted.phone == "+1-555-0100"
+    assert extracted.skills == ["Python", "FastAPI"]
+    assert extracted.education == []
+    assert extracted.experience == []
+    assert extracted.projects == []
+    assert extracted.certifications == []
+    assert extracted.total_experience_years == 4.5
+
+    empty_extraction = ResumeExtraction()
+    assert empty_extraction.full_name is None
+    assert empty_extraction.skills == []
+
+    for forbidden_key in ("filename", "raw_text", "unexpected"):
+        with pytest.raises(ValidationError):
+            ResumeExtraction(**{forbidden_key: "value"})

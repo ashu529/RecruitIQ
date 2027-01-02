@@ -21,7 +21,7 @@ from app.schemas.interview_questions import InterviewQuestionsResult
 from app.schemas.job_analysis import JobAnalysisResult
 from app.schemas.pipeline import RecruitmentPipelineResult
 from app.schemas.recruitment_report import RecruitmentReport
-from app.schemas.resume import ResumeData
+from app.schemas.resume import ResumeData, ResumeExtraction
 from app.schemas.scoring import ScoreBreakdown
 
 
@@ -46,6 +46,17 @@ def _sample_outputs(raw_resume_text: str) -> dict[type, dict[str, Any]]:
             "certifications": [],
             "seniority_level": "Mid-level",
             "employment_type": "Full-time",
+        },
+        ResumeExtraction: {
+            "full_name": "Jane Doe",
+            "email": "jane.doe@example.com",
+            "phone": "+1-555-0100",
+            "skills": ["Python", "FastAPI", "PostgreSQL", "Docker"],
+            "education": ["B.S. Computer Science, State University"],
+            "experience": ["Backend Engineer at Acme (2022-2026)"],
+            "projects": ["Order Sync Pipeline"],
+            "certifications": [],
+            "total_experience_years": 4.0,
         },
         ResumeData: {
             "filename": "jane_doe.pdf",
@@ -172,7 +183,7 @@ def test_run_recruitment_pipeline_executes_stages_in_order_and_isolates_scoring(
     # 1. Exact stage execution order with deterministic scoring strictly between Matcher and Evaluator.
     assert execution_trace == [
         "JobAnalysisResult",
-        "ResumeData",
+        "ResumeExtraction",
         "CandidateMatchResult",
         "DeterministicScoringEngine",
         "CandidateEvaluation",
@@ -196,7 +207,7 @@ def test_run_recruitment_pipeline_executes_stages_in_order_and_isolates_scoring(
     assert result.recruitment_report.candidate_name == "Jane Doe"
 
     # 3. Verify upstream data flows cleanly and raw_text is NOT repeated in downstream prompts.
-    assert "UNIQUE_RAW_RESUME_MARKER_DO_NOT_REPEAT" in prompts_by_schema[ResumeData]
+    assert "UNIQUE_RAW_RESUME_MARKER_DO_NOT_REPEAT" in prompts_by_schema[ResumeExtraction]
     for downstream_schema in (
         CandidateMatchResult,
         CandidateEvaluation,
@@ -232,7 +243,7 @@ def test_independent_stage_helpers_analyze_job_and_parse_resume(
     assert job_result.job_title == "Backend Engineer"
 
     def fake_resume_completion(**kwargs: Any) -> str:
-        return json.dumps(outputs[ResumeData])
+        return json.dumps(outputs[ResumeExtraction])
 
     monkeypatch.setattr(crew_llm, "generate_groq_completion", fake_resume_completion)
     resume_result = parse_resume(
@@ -241,7 +252,58 @@ def test_independent_stage_helpers_analyze_job_and_parse_resume(
         app_settings=_make_settings(),
     )
     assert isinstance(resume_result, ResumeData)
+    assert resume_result.filename == "jane_doe.pdf"
     assert resume_result.raw_text == raw_text
+
+
+def test_parse_resume_preserves_exact_raw_text_and_handles_invalid_extraction(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    raw_text = "  Jane Doe\n\tSkills: Python\n\f\n--- PAGE 2 ---\nFastAPI  \n"
+
+    def fake_valid_extraction(**kwargs: Any) -> str:
+        return json.dumps(
+            {
+                "full_name": "Jane Doe",
+                "email": None,
+                "phone": None,
+                "skills": ["Python", "FastAPI"],
+                "education": [],
+                "experience": [],
+                "projects": [],
+                "certifications": [],
+                "total_experience_years": 3.0,
+            }
+        )
+
+    monkeypatch.setattr(crew_llm, "generate_groq_completion", fake_valid_extraction)
+    result = parse_resume(
+        resume_filename="  custom_cv.pdf  ",
+        resume_text=raw_text,
+        app_settings=_make_settings(),
+    )
+    assert isinstance(result, ResumeData)
+    assert result.filename == "custom_cv.pdf"
+    assert result.raw_text == raw_text
+    assert result.skills == ["Python", "FastAPI"]
+
+    class FakeInvalidOutput:
+        pydantic = "not-a-resume-extraction"
+
+    monkeypatch.setattr(
+        Task,
+        "execute_sync",
+        lambda self, agent=None, context=None, tools=None: FakeInvalidOutput(),
+    )
+    with pytest.raises(
+        RecruitmentPipelineError,
+        match="Resume Parser returned invalid output type str; expected ResumeExtraction",
+    ):
+        parse_resume(
+            resume_filename="custom_cv.pdf",
+            resume_text=raw_text,
+            app_settings=_make_settings(),
+        )
 
 
 def test_run_recruitment_pipeline_raises_clear_error_on_missing_or_invalid_agent_output(
@@ -398,7 +460,7 @@ def test_run_candidate_evaluation_pipeline_skips_job_analysis_and_reuses_llm(
     )
 
     expected_single_trace = [
-        "ResumeData",
+        "ResumeExtraction",
         "CandidateMatchResult",
         "DeterministicScoringEngine",
         "CandidateEvaluation",
@@ -458,7 +520,7 @@ def test_run_candidate_evaluation_pipeline_validates_inputs_and_errors(
 
     with pytest.raises(
         RecruitmentPipelineError,
-        match="Resume Parser did not produce a structured ResumeData output",
+        match="Resume Parser did not produce a structured ResumeExtraction output",
     ):
         run_candidate_evaluation_pipeline(
             job_analysis=valid_job,
@@ -556,7 +618,7 @@ def test_pipeline_stops_immediately_on_rate_limit_without_retries_or_downstream_
         nonlocal llm_call_count
         llm_call_count += 1
         if llm_call_count == 1:
-            return json.dumps(outputs_by_schema[ResumeData])
+            return json.dumps(outputs_by_schema[ResumeExtraction])
         raise GroqRateLimitError(retry_after_seconds=654)
 
     monkeypatch.setattr(crew_llm, "generate_groq_completion", fake_completion)
